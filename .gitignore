@@ -1,0 +1,33 @@
+# Environment & secrets
+.env
+.env.*
+backend/.env
+backend/.env.*
+!.env.example
+!backend/.env.example
+*.pem
+*.key
+service-account.json
+credentials.json
+
+# Python virtualenvs & caches
+backend/.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+
+# Local runtime data stores
+.fogguard-data/
+backend/.fogguard_data/
+
+# Node dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+
+# OS, workspace internals & logs
+.aistudio/
+public/assets/aistudio/
+.DS_Store
+*.log

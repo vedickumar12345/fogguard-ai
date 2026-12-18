@@ -1,0 +1,10 @@
+{
+  "name": "Remix  FogGuard AI",
+  "description": "Autonomous multi-agent AI platform providing intelligent winter road safety, weather intelligence, and real-time travel risk assessments.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
