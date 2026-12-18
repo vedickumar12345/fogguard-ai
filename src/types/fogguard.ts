@@ -64,7 +64,7 @@ export interface WeatherData {
   location: GeoLocation;
   observed_at: string;
   fetched_at: string;
-  source: 'Open-Meteo';
+  source: 'Open-Meteo' | 'wttr.in';
   data_status: 'current' | 'cached';
   is_stale: boolean;
   stale_reason?: string | null;
