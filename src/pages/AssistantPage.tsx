@@ -264,10 +264,7 @@ export function AssistantPage() {
 
                   {msg.meta && (
                     <div className="mt-3 pt-3 border-t border-sky-200/12 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                      <span>
-                        Engine: <strong className="text-slate-300">{msg.meta.providerLabel}</strong> ·{' '}
-                        {formatTimestamp(msg.timestamp)}
-                      </span>
+                      <span>{formatTimestamp(msg.timestamp)}</span>
                       <VoiceBriefingButton
                         text={msg.text}
                         language={msg.meta.language}
