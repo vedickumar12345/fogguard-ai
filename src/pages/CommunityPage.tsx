@@ -172,13 +172,10 @@ export function CommunityPage() {
       setRoadConditions(result.roadConditions);
       setDescription(result.summary);
       setDetectedHazards(result.hazards);
-      const engineLabel = result.provider.includes('bedrock')
-        ? 'AWS Bedrock Nova Vision'
-        : 'Gemini Vision';
       pushToast({
         variant: 'success',
-        title: `${engineLabel}: ${result.fogIntensity}`,
-        description: `Detected ${result.visibilityCategory} visibility · Form auto-filled.`,
+        title: `Fog analysis: ${result.fogIntensity}`,
+        description: `Detected ${result.visibilityCategory} visibility${result.photoStoredInS3 ? ' · Archived to AWS S3' : ''} · Form auto-filled.`,
       });
     } catch (err) {
       pushToast({
@@ -368,7 +365,7 @@ export function CommunityPage() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-sky-300 min-w-0">
                 <Camera className="w-4 h-4 shrink-0" />
-                <span>Road / Dashcam Photo Analyzer (AWS Bedrock · Gemini)</span>
+                <span>Road / Dashcam Photo Analyzer</span>
               </div>
               <label className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-sky-200/20 text-slate-200 hover:border-sky-300/60 cursor-pointer whitespace-nowrap shrink-0">
                 Choose Photo
@@ -413,8 +410,8 @@ export function CommunityPage() {
               </div>
             ) : (
               <p className="text-[11px] text-slate-400">
-                Optional: Upload a road photo for instant AWS Bedrock Nova / Gemini fog analysis to
-                pre-fill this report.
+                Optional: Upload a road photo for instant fog density, visibility, and hazard
+                detection to pre-fill this report.
               </p>
             )}
           </div>

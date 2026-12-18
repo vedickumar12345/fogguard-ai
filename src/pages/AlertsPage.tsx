@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, Info, RefreshCw } from 'lucide-react';
-import { fetchSafetyAlerts } from '../services/api';
+import { fetchSafetyAlerts, fetchSystemHealth } from '../services/api';
 import type { SafetyAlert } from '../types/fogguard';
 import { formatTimestamp } from '../utils/formatters';
 
@@ -9,12 +9,17 @@ export function AlertsPage() {
   const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
   const [severity, setSeverity] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
+  const [snsActive, setSnsActive] = useState(false);
 
   const loadAlerts = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchSafetyAlerts(severity);
+      const [res, health] = await Promise.all([
+        fetchSafetyAlerts(severity),
+        fetchSystemHealth().catch(() => null),
+      ]);
       setAlerts(res.alerts);
+      setSnsActive(health?.integrations.aws_sns?.status === 'active');
     } finally {
       setLoading(false);
     }
@@ -67,7 +72,11 @@ export function AlertsPage() {
 
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Info className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-            <span>In-app alert feed active · No external SMS, email, or push provider configured</span>
+            <span>
+              {snsActive
+                ? 'In-app feed & Amazon SNS alert publishing active'
+                : 'In-app alert feed active · Connect Amazon SNS for SMS/email alerts'}
+            </span>
           </div>
         </div>
       </section>

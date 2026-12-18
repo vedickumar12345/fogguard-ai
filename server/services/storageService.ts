@@ -8,6 +8,7 @@ import {
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { publishFogAlertToSns } from './awsIntegrations.ts';
 import type { FogRiskResult, RiskCategory } from './riskEngine.ts';
 import type { WeatherData } from './weatherService.ts';
 
@@ -48,6 +49,7 @@ export interface StoredReport {
   timestamp: string;
   verificationStatus: 'Community Report' | 'Pending Verification' | 'Community Confirmed';
   confirmations: number;
+  confirmedByKeys?: string[];
   confidenceScore: number;
   isDuplicate: boolean;
   isSuspicious: boolean;
@@ -284,11 +286,27 @@ class StorageService {
     await this.putDynamoItem('REPORT', `${report.timestamp}#${report.id}`, report);
   }
 
-  async confirmReport(reportId: string): Promise<StoredReport | null> {
+  async confirmReport(
+    reportId: string,
+    clientKey?: string
+  ): Promise<
+    | { status: 'ok'; report: StoredReport }
+    | { status: 'not_found' }
+    | { status: 'already_confirmed'; report: StoredReport }
+  > {
     const item = this.reports.find((r) => r.id === reportId);
-    if (!item) return null;
+    if (!item) return { status: 'not_found' };
+
+    const normalizedKey = clientKey ? clientKey.trim().slice(0, 64) : '';
+    const existingKeys = Array.isArray(item.confirmedByKeys) ? item.confirmedByKeys : [];
+    if (normalizedKey && existingKeys.includes(normalizedKey)) {
+      return { status: 'already_confirmed', report: item };
+    }
 
     item.confirmations = Number(item.confirmations || 0) + 1;
+    if (normalizedKey) {
+      item.confirmedByKeys = [...existingKeys.slice(-199), normalizedKey];
+    }
     if (item.confirmations >= 2 && !item.isSuspicious) {
       item.verificationStatus = 'Community Confirmed';
     }
@@ -302,9 +320,10 @@ class StorageService {
             TableName: this.dynamoTable,
             Key: { pk: 'REPORT', sk: `${item.timestamp}#${item.id}` },
             UpdateExpression:
-              'SET confirmations = :c, verificationStatus = :v, confidenceScore = :s',
+              'SET confirmations = :c, confirmedByKeys = :k, verificationStatus = :v, confidenceScore = :s',
             ExpressionAttributeValues: {
               ':c': item.confirmations,
+              ':k': item.confirmedByKeys || existingKeys,
               ':v': item.verificationStatus,
               ':s': item.confidenceScore,
             },
@@ -316,7 +335,7 @@ class StorageService {
       }
     }
 
-    return item;
+    return { status: 'ok', report: item };
   }
 
   async recordObservation(weather: WeatherData, risk: FogRiskResult): Promise<void> {
@@ -416,6 +435,14 @@ class StorageService {
         this.alerts.unshift(alert);
         created.push(alert);
         await this.putDynamoItem('ALERT', `${alert.timestamp}#${alert.id}`, alert);
+        await publishFogAlertToSns({
+          severity: alert.severity,
+          category: alert.category,
+          location: alert.location,
+          riskScore: alert.riskScore,
+          explanation: alert.explanation,
+          precautions: alert.precautions,
+        });
       }
     }
 

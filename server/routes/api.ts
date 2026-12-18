@@ -8,9 +8,17 @@ import {
   getGeminiModelId,
   isBedrockConfigured,
   isGeminiConfigured,
+  runBedrockAgenticReply,
   type AiProviderChoice,
   type GroundedAssessmentItem,
 } from '../services/aiService.ts';
+import {
+  getS3BucketName,
+  getSnsTopicArn,
+  isS3Configured,
+  isSnsConfigured,
+  uploadRoadPhotoToS3,
+} from '../services/awsIntegrations.ts';
 import { buildDeparturePlanner } from '../services/departurePlanner.ts';
 import {
   generateSafetyRecommendations,
@@ -74,7 +82,19 @@ function rateLimiterMiddleware(req: Request, res: Response, next: NextFunction):
 
   recent.push(now);
   ipHits.set(ip, recent);
+  if (ipHits.size > 500) {
+    for (const [key, timestamps] of ipHits.entries()) {
+      const alive = timestamps.filter((ts) => ts >= cutoff);
+      if (alive.length === 0) ipHits.delete(key);
+      else ipHits.set(key, alive);
+    }
+  }
   next();
+}
+
+function toPublicReport(report: StoredReport): Omit<StoredReport, 'confirmedByKeys'> {
+  const { confirmedByKeys: _ignored, ...publicReport } = report;
+  return publicReport;
 }
 
 function parseFiniteNumber(val: unknown): number | null {
@@ -116,21 +136,24 @@ export function createApiRouter(): express.Router {
           note: 'Weighted meteorological risk calculation (0-100), independent of LLMs.',
         },
         notifications: {
-          provider: 'in-app-only',
-          note: 'Alerts are displayed in-app. No SMS, email, or push provider is configured.',
+          provider: isSnsConfigured() ? 'amazon-sns' : 'in-app-only',
+          status: isSnsConfigured() ? 'active' : 'in_app_only',
+          note: isSnsConfigured()
+            ? `Publishing HIGH/CRITICAL fog alerts to Amazon SNS topic (${getSnsTopicArn()}).`
+            : 'Alerts are displayed in-app. Set AWS_SNS_TOPIC_ARN and AWS credentials to enable SMS/email delivery via Amazon SNS.',
         },
         gemini: {
           provider: `Google Gemini (${getGeminiModelId()})`,
           status: geminiReady ? 'configured' : 'requires_secret',
           note: geminiReady
-            ? 'Server-side @google/genai Interactions API ready via GEMINI_API_KEY.'
-            : 'Set GEMINI_API_KEY in Settings > Secrets to enable Gemini safety briefings.',
+            ? 'Server-side @google/genai fallback ready via GEMINI_API_KEY.'
+            : 'Set GEMINI_API_KEY in Settings > Secrets to enable Gemini fallback.',
         },
         aws_bedrock: {
-          provider: `AWS Bedrock (${getBedrockModelId()})`,
+          provider: `AWS Bedrock Tool-Calling Agent (${getBedrockModelId()})`,
           status: bedrockReady ? 'configured' : 'requires_credentials',
           note: bedrockReady
-            ? `AWS Bedrock Converse API configured in ${storageStatus.region}.`
+            ? `AWS Bedrock Converse API + toolConfig configured in ${storageStatus.region}.`
             : 'Set AWS_REGION, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY to enable Bedrock.',
         },
         aws_dynamodb: {
@@ -145,6 +168,22 @@ export function createApiRouter(): express.Router {
               : storageStatus.configured && storageStatus.lastError
                 ? `DynamoDB fallback active (${storageStatus.lastError}).`
                 : 'Set AWS_DYNAMODB_TABLE and AWS credentials for DynamoDB persistence.',
+        },
+        aws_s3: {
+          provider: isS3Configured()
+            ? `Amazon S3 (${getS3BucketName()})`
+            : 'Amazon S3 (Optional)',
+          status: isS3Configured() ? 'active' : 'requires_config',
+          note: isS3Configured()
+            ? `Archiving analyzed road photos privately to S3 bucket ${getS3BucketName()}.`
+            : 'Set AWS_S3_BUCKET and AWS credentials to archive uploaded road photos in S3.',
+        },
+        aws_sns: {
+          provider: isSnsConfigured() ? 'Amazon SNS Alerts' : 'Amazon SNS (Optional)',
+          status: isSnsConfigured() ? 'active' : 'requires_config',
+          note: isSnsConfigured()
+            ? `Publishing fog alerts to ${getSnsTopicArn()}.`
+            : 'Set AWS_SNS_TOPIC_ARN and AWS credentials to deliver SMS/email alerts via SNS.',
         },
       },
     });
@@ -397,7 +436,7 @@ export function createApiRouter(): express.Router {
     });
 
     res.json({
-      reports: filtered,
+      reports: filtered.map(toPublicReport),
       total: filtered.length,
       storageMode: storageService.getStorageStatus().mode,
     });
@@ -524,16 +563,40 @@ export function createApiRouter(): express.Router {
       ? 'A matching report for this location and intensity was submitted within the last 30 minutes.'
       : flagReason;
 
-    res.status(201).json({ report, duplicateDetected: isDuplicate, warning });
+    res.status(201).json({
+      report: toPublicReport(report),
+      duplicateDetected: isDuplicate,
+      warning,
+    });
   });
 
   router.post('/reports/:reportId/confirm', async (req, res) => {
-    const report = await storageService.confirmReport(req.params.reportId);
-    if (!report) {
+    const forwarded = req.headers['x-forwarded-for'];
+    const clientIp =
+      (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : null) ||
+      req.ip ||
+      'unknown';
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 120);
+    const clientKey = crypto
+      .createHash('sha256')
+      .update(`${clientIp}|${userAgent}`)
+      .digest('hex')
+      .slice(0, 32);
+
+    const outcome = await storageService.confirmReport(req.params.reportId, clientKey);
+    if (outcome.status === 'not_found') {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Community report not found.' });
       return;
     }
-    res.json({ report });
+    if (outcome.status === 'already_confirmed') {
+      res.status(409).json({
+        error: 'ALREADY_CONFIRMED',
+        message: 'You have already confirmed this report from this device.',
+        report: toPublicReport(outcome.report),
+      });
+      return;
+    }
+    res.json({ report: toPublicReport(outcome.report) });
   });
 
   router.get('/alerts', (req, res) => {
@@ -702,6 +765,42 @@ export function createApiRouter(): express.Router {
     const hindiRegex =
       /[\u0900-\u097F]|\b(?:kya|kaise|kaisa|kaisi|kitna|kitni|kab|kahan|kaha|kyu|kyun|hai|hain|hoon|hun|tha|thi|hoga|hogi|skte|sakte|sakta|sakti|ja|jaa|jana|jaana|jaye|jaaye|jaun|aana|chalna|chlna|kal|aaj|abhi|raat|subah|shaam|kohra|kohre|dhund|dhundh|mausam|safar|yatra|surakshit|rasta|raasta|sadak|sarak|gaadi|gadi|thik|theek|accha|achha|kharab|jyada|zyada|kam|nahi|nhi|batao|bataiye|btao|milega|dikhao|chalaye|chala|mujhe|hum|main|mein|tak|se)\b/i;
     const isHindi = hindiRegex.test(message);
+
+    // Primary Agentic Path: AWS Bedrock Converse tool-calling loop
+    if ((provider === 'auto' || provider === 'bedrock') && isBedrockConfigured()) {
+      try {
+        const agentRun = await runBedrockAgenticReply({
+          language: isHindi ? 'hi' : 'en',
+          userMessage: message,
+          defaultLocation: defaultLocation || undefined,
+        });
+        res.json({
+          reply: agentRun.reply,
+          language: isHindi ? 'hi' : 'en',
+          provider: 'aws-bedrock-agent',
+          providerLabel: `AWS Bedrock Agent (${agentRun.modelId})`,
+          isFallbackProvider: false,
+          locationsAnalyzed: agentRun.assessments.map((a) => a.location),
+          assessments: agentRun.assessments,
+          routeSummary: agentRun.routeSummary,
+          unavailableDataNotices: agentRun.notices,
+          recommendations: agentRun.recommendations,
+          agent_trace: agentRun.agentTrace,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      } catch (bedrockAgentErr) {
+        if (provider === 'bedrock') {
+          const msg =
+            bedrockAgentErr instanceof Error
+              ? bedrockAgentErr.message
+              : 'AWS Bedrock tool-calling agent failed.';
+          res.status(502).json({ error: 'AI_PROVIDER_ERROR', message: msg });
+          return;
+        }
+        // In 'auto' mode, gracefully fall through to grounded fallback pipeline below.
+      }
+    }
 
     const STOP_WORDS = new Set([
       'kya', 'mujhe', 'hume', 'humko', 'hum', 'main', 'mai', 'ko', 'aaj', 'kal', 'abhi', 'subah',
@@ -1165,8 +1264,16 @@ export function createApiRouter(): express.Router {
         mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp',
         base64Data: base64Clean,
       });
+      const s3Upload = await uploadRoadPhotoToS3({
+        mimeType: mimeType as 'image/jpeg' | 'image/png' | 'image/webp',
+        base64Data: base64Clean,
+        fogIntensity: result.fogIntensity,
+        visibilityCategory: result.visibilityCategory,
+      });
       res.json({
         ...result,
+        photoStoredInS3: s3Upload.stored,
+        photoKey: s3Upload.key,
         analyzedAt: new Date().toISOString(),
       });
     } catch (err) {

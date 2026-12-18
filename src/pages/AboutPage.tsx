@@ -48,20 +48,24 @@ export function AboutPage() {
           <dl className="divide-y divide-sky-200/10 text-xs">
             {[
               [
-                'Amazon Bedrock (Nova Lite)',
-                'Primary engine for Hindi/English safety advice, route briefings, and road-photo fog vision (with Gemini fallback).',
+                'Amazon Bedrock (Nova Lite · Tool-Calling)',
+                'Converse API with toolConfig autonomously invokes live weather, highway routing, and alert tools plus multimodal fog vision.',
               ],
               [
                 'Amazon DynamoDB',
-                'Stores community road reports, threshold alerts, and weather observations with seamless local fallback.',
+                'Stores community road reports (with server-side dedupe), threshold alerts, and weather observations.',
               ],
               [
-                'Deterministic Risk Engine',
-                'Computes every 0–100 fog score purely from weather math — zero LLM hallucinated numbers.',
+                'Amazon S3 & Amazon SNS',
+                'Optional private S3 archival for analyzed dashcam photos and SNS alert publishing for HIGH/CRITICAL fog events.',
               ],
               [
-                'Open-Meteo & OSRM',
-                'Real-time visibility, dew point, 24h hourly forecasts, and actual highway route curves.',
+                'Infrastructure as Code (AWS SAM)',
+                'Deployable infrastructure/template.yaml provisions DynamoDB, S3, SNS, and least-privilege Bedrock IAM policies.',
+              ],
+              [
+                'Deterministic Risk Engine + Open-Meteo & OSRM',
+                'Zero-hallucination 0–100 fog scoring built from live visibility, dew point, and real highway route curves.',
               ],
             ].map(([k, v]) => (
               <div key={k} className="py-3 space-y-1">

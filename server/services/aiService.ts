@@ -1,9 +1,23 @@
-import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
+import {
+  BedrockRuntimeClient,
+  ConverseCommand,
+  type ContentBlock,
+  type Message,
+  type ToolConfiguration,
+} from '@aws-sdk/client-bedrock-runtime';
 import { GoogleGenAI } from '@google/genai';
-import type { SafetyRecommendation } from './recommendationService.ts';
-import type { FogRiskResult } from './riskEngine.ts';
-import { hasAwsCredentials } from './storageService.ts';
-import type { WeatherData } from './weatherService.ts';
+import {
+  generateSafetyRecommendations,
+  type SafetyRecommendation,
+} from './recommendationService.ts';
+import { calculateFogRisk, type FogRiskResult } from './riskEngine.ts';
+import {
+  evaluateRiskAtHourOffset,
+  fetchHighwayRouteGeometry,
+  type AgentTraceStep,
+} from './routeService.ts';
+import { hasAwsCredentials, storageService } from './storageService.ts';
+import { weatherService, type WeatherData } from './weatherService.ts';
 
 export type AiProviderChoice = 'auto' | 'gemini' | 'bedrock' | 'deterministic';
 
@@ -285,6 +299,383 @@ async function generateWithBedrock(
     throw new Error(`AWS Bedrock (${modelId}) returned an empty response.`);
   }
   return { text, modelId };
+}
+
+const BEDROCK_AGENT_TOOLS: ToolConfiguration = {
+  tools: [
+    {
+      toolSpec: {
+        name: 'get_city_fog_risk',
+        description:
+          'Fetch live Open-Meteo weather and compute the deterministic 0-100 FogGuard fog risk score for any city or town worldwide.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              city: {
+                type: 'string',
+                description: 'City or town name (e.g. Deoghar, Patna, New Delhi, Lucknow)',
+              },
+            },
+            required: ['city'],
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: 'analyze_highway_route',
+        description:
+          'Compute highway route distance, ETA, and arrival-hour fog risk checkpoints between two cities using OSRM routing and Open-Meteo forecasts.',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              origin: { type: 'string', description: 'Starting city name' },
+              destination: { type: 'string', description: 'Destination city name' },
+            },
+            required: ['origin', 'destination'],
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: 'get_active_alerts',
+        description:
+          'Retrieve recent active HIGH or CRITICAL fog alerts recorded in FogGuard storage (DynamoDB or local store).',
+        inputSchema: {
+          json: {
+            type: 'object',
+            properties: {
+              severity: {
+                type: 'string',
+                enum: ['ALL', 'HIGH', 'CRITICAL'],
+                description: 'Optional severity filter',
+              },
+            },
+          },
+        },
+      },
+    },
+  ],
+};
+
+export interface BedrockAgentRunResult {
+  reply: string;
+  modelId: string;
+  assessments: GroundedAssessmentItem[];
+  recommendations: SafetyRecommendation[];
+  routeSummary: {
+    origin: string;
+    destination: string;
+    distanceKm: number;
+    durationMin: number;
+    geometrySource: 'osrm-highway' | 'straight-line-fallback';
+  } | null;
+  notices: string[];
+  agentTrace: AgentTraceStep[];
+}
+
+export async function runBedrockAgenticReply(params: {
+  language: 'en' | 'hi';
+  userMessage: string;
+  defaultLocation?: string;
+}): Promise<BedrockAgentRunResult> {
+  const client = getBedrockClient();
+  const modelId = getBedrockModelId();
+  const systemText = [
+    buildSystemInstruction(params.language),
+    'AGENTIC TOOL RULES:',
+    '- You have access to live tools: get_city_fog_risk, analyze_highway_route, get_active_alerts.',
+    '- Whenever the user mentions a city, call get_city_fog_risk. Whenever the user asks about travelling between two cities, call analyze_highway_route. Whenever they ask about current alerts/warnings, call get_active_alerts.',
+    '- Always rely strictly on the JSON returned by tools; never invent numbers.',
+    params.defaultLocation
+      ? `- If no city is named in the message, you may use the default context city: "${params.defaultLocation}".`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const messages: Message[] = [
+    { role: 'user', content: [{ text: params.userMessage }] },
+  ];
+
+  const assessments: GroundedAssessmentItem[] = [];
+  const seenCities = new Set<string>();
+  let recommendations: SafetyRecommendation[] = [];
+  let routeSummary: BedrockAgentRunResult['routeSummary'] = null;
+  const notices: string[] = [];
+  const agentTrace: AgentTraceStep[] = [];
+
+  for (let turn = 0; turn < 3; turn++) {
+    const tTurn = Date.now();
+    const response = await withTimeout(
+      client.send(
+        new ConverseCommand({
+          modelId,
+          system: [{ text: systemText }],
+          messages,
+          toolConfig: BEDROCK_AGENT_TOOLS,
+          inferenceConfig: { maxTokens: 520, temperature: 0.2 },
+        })
+      ),
+      20000,
+      'AWS Bedrock Agent'
+    );
+
+    const outputMsg = response.output?.message;
+    if (!outputMsg || !outputMsg.content?.length) {
+      throw new Error(`AWS Bedrock (${modelId}) returned an empty agent turn.`);
+    }
+
+    messages.push(outputMsg);
+
+    const toolUses = outputMsg.content.filter((b) => 'toolUse' in b && b.toolUse);
+    if (response.stopReason !== 'tool_use' || toolUses.length === 0) {
+      const text = outputMsg.content
+        .map((b) => ('text' in b && typeof b.text === 'string' ? b.text : ''))
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+
+      if (!text) {
+        throw new Error(`AWS Bedrock (${modelId}) completed without text output.`);
+      }
+
+      agentTrace.push({
+        id: `bedrock-synth-${turn}`,
+        agent: 'Bedrock Reasoning Agent',
+        role: `Amazon Nova (${modelId})`,
+        status: 'completed',
+        duration_ms: Date.now() - tTurn,
+        summary: `Synthesized final grounded ${params.language === 'hi' ? 'Hindi' : 'English'} advisory from ${agentTrace.length} tool execution(s).`,
+      });
+
+      return {
+        reply: text,
+        modelId,
+        assessments,
+        recommendations,
+        routeSummary,
+        notices,
+        agentTrace,
+      };
+    }
+
+    const toolResultBlocks: ContentBlock[] = [];
+
+    for (const block of toolUses) {
+      const toolUse = (block as Extract<ContentBlock, { toolUse: unknown }>).toolUse;
+      const tTool = Date.now();
+      const input = (toolUse.input || {}) as Record<string, unknown>;
+
+      try {
+        if (toolUse.name === 'get_city_fog_risk') {
+          const city = String(input.city || '').trim().slice(0, 80);
+          const weather = await weatherService.fetchWeatherByLocationName(city);
+          const risk = calculateFogRisk(weather);
+          const recs = generateSafetyRecommendations(weather, risk);
+          await storageService.recordObservation(weather, risk);
+          if (!recommendations.length) recommendations = recs;
+          if (!seenCities.has(weather.location.display_name)) {
+            seenCities.add(weather.location.display_name);
+            assessments.push({ location: weather.location.display_name, weather, risk });
+          }
+
+          agentTrace.push({
+            id: `tool-${toolUse.toolUseId || tTool}`,
+            agent: 'Tool: get_city_fog_risk',
+            role: 'Open-Meteo + Risk Engine',
+            status: 'completed',
+            duration_ms: Date.now() - tTool,
+            summary: `${weather.location.name}: ${risk.risk_score ?? 'INDETERMINATE'}/100 (${risk.risk_category}), vis ${weather.visibility_meters ?? 'N/A'} m.`,
+          });
+
+          toolResultBlocks.push({
+            toolResult: {
+              toolUseId: toolUse.toolUseId,
+              status: 'success',
+              content: [
+                {
+                  json: {
+                    location: weather.location.display_name,
+                    risk_score: risk.risk_score,
+                    risk_category: risk.risk_category,
+                    confidence: risk.confidence,
+                    visibility_meters: weather.visibility_meters,
+                    temperature_c: weather.temperature_c,
+                    dew_point_c: weather.dew_point_c,
+                    relative_humidity_pct: weather.relative_humidity_pct,
+                    wind_speed_kmh: weather.wind_speed_kmh,
+                    condition: weather.condition_label,
+                    explanation: risk.explanation,
+                  },
+                },
+              ],
+            },
+          });
+        } else if (toolUse.name === 'analyze_highway_route') {
+          const originQ = String(input.origin || '').trim().slice(0, 80);
+          const destQ = String(input.destination || '').trim().slice(0, 80);
+          const [oW, dW] = await Promise.all([
+            weatherService.fetchWeatherByLocationName(originQ),
+            weatherService.fetchWeatherByLocationName(destQ),
+          ]);
+          const oRisk = calculateFogRisk(oW);
+          const dRisk = calculateFogRisk(dW);
+          if (!recommendations.length) {
+            recommendations = generateSafetyRecommendations(oW, oRisk);
+          }
+          await Promise.all([
+            storageService.recordObservation(oW, oRisk),
+            storageService.recordObservation(dW, dRisk),
+          ]);
+          for (const [w, r] of [
+            [oW, oRisk],
+            [dW, dRisk],
+          ] as const) {
+            if (!seenCities.has(w.location.display_name)) {
+              seenCities.add(w.location.display_name);
+              assessments.push({ location: w.location.display_name, weather: w, risk: r });
+            }
+          }
+
+          const geom = await fetchHighwayRouteGeometry(oW.location, dW.location);
+          routeSummary = {
+            origin: oW.location.name,
+            destination: dW.location.name,
+            distanceKm: Math.round(geom.distance_km),
+            durationMin: geom.duration_min,
+            geometrySource: geom.source,
+          };
+
+          const midGeo = geom.checkpoints[2] || oW.location;
+          const midEtaHrs = (geom.checkpoint_eta_minutes[2] ?? geom.duration_min / 2) / 60;
+          const midWeather = await weatherService.fetchWeatherByCoordinates(midGeo);
+          const midEval = evaluateRiskAtHourOffset(midWeather, midEtaHrs);
+
+          notices.push(
+            params.language === 'hi'
+              ? 'चेकपॉइंट्स के बीच स्थानीय कोहरा बदल सकता है। सभी 5 चेकपॉइंट्स देखने के लिए Live Map खोलें।'
+              : 'Local visibility can vary between sampled checkpoints. Open Live Map for the full 5-point corridor.'
+          );
+
+          agentTrace.push({
+            id: `tool-${toolUse.toolUseId || tTool}`,
+            agent: 'Tool: analyze_highway_route',
+            role: 'OSRM + Arrival-Hour Weather',
+            status: 'completed',
+            duration_ms: Date.now() - tTool,
+            summary: `${oW.location.name} → ${dW.location.name}: ~${routeSummary.distanceKm} km (${routeSummary.durationMin}m ETA), midpoint risk ${midEval.risk.risk_score ?? 'N/A'}/100.`,
+          });
+
+          toolResultBlocks.push({
+            toolResult: {
+              toolUseId: toolUse.toolUseId,
+              status: 'success',
+              content: [
+                {
+                  json: {
+                    origin: {
+                      location: oW.location.display_name,
+                      risk_score: oRisk.risk_score,
+                      risk_category: oRisk.risk_category,
+                      visibility_meters: oW.visibility_meters,
+                      temperature_c: oW.temperature_c,
+                      humidity_pct: oW.relative_humidity_pct,
+                    },
+                    midpoint_eta: {
+                      location: midWeather.location.display_name,
+                      eta_minutes: Math.round(midEtaHrs * 60),
+                      risk_score: midEval.risk.risk_score,
+                      risk_category: midEval.risk.risk_category,
+                      visibility_meters: midEval.visibilityMeters,
+                    },
+                    destination: {
+                      location: dW.location.display_name,
+                      risk_score: dRisk.risk_score,
+                      risk_category: dRisk.risk_category,
+                      visibility_meters: dW.visibility_meters,
+                      temperature_c: dW.temperature_c,
+                      humidity_pct: dW.relative_humidity_pct,
+                    },
+                    distance_km: routeSummary.distanceKm,
+                    duration_min: routeSummary.durationMin,
+                    geometry_source: routeSummary.geometrySource,
+                  },
+                },
+              ],
+            },
+          });
+        } else if (toolUse.name === 'get_active_alerts') {
+          const sev = String(input.severity || 'ALL').toUpperCase();
+          const matched = storageService.alerts
+            .filter((a) => a.active && (sev === 'ALL' || a.severity === sev))
+            .slice(0, 5);
+
+          agentTrace.push({
+            id: `tool-${toolUse.toolUseId || tTool}`,
+            agent: 'Tool: get_active_alerts',
+            role: 'DynamoDB / Alert Store',
+            status: 'completed',
+            duration_ms: Date.now() - tTool,
+            summary: `Retrieved ${matched.length} active alert(s) (filter: ${sev}).`,
+          });
+
+          toolResultBlocks.push({
+            toolResult: {
+              toolUseId: toolUse.toolUseId,
+              status: 'success',
+              content: [
+                {
+                  json: {
+                    count: matched.length,
+                    alerts: matched.map((a) => ({
+                      severity: a.severity,
+                      category: a.category,
+                      location: a.location,
+                      risk_score: a.riskScore,
+                      explanation: a.explanation,
+                    })),
+                  },
+                },
+              ],
+            },
+          });
+        } else {
+          toolResultBlocks.push({
+            toolResult: {
+              toolUseId: toolUse.toolUseId,
+              status: 'error',
+              content: [{ text: `Unknown tool: ${toolUse.name}` }],
+            },
+          });
+        }
+      } catch (toolErr) {
+        const errMsg = toolErr instanceof Error ? toolErr.message : 'Tool execution error';
+        agentTrace.push({
+          id: `tool-${toolUse.toolUseId || tTool}`,
+          agent: `Tool: ${toolUse.name}`,
+          role: 'Execution failed',
+          status: 'fallback',
+          duration_ms: Date.now() - tTool,
+          summary: errMsg,
+        });
+        toolResultBlocks.push({
+          toolResult: {
+            toolUseId: toolUse.toolUseId,
+            status: 'error',
+            content: [{ text: errMsg }],
+          },
+        });
+      }
+    }
+
+    messages.push({ role: 'user', content: toolResultBlocks });
+  }
+
+  throw new Error('AWS Bedrock agent exceeded maximum tool-calling iterations.');
 }
 
 export async function generateGroundedAssistantReply(params: {

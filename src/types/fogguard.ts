@@ -250,6 +250,8 @@ export interface RoadPhotoAnalysisResponse {
   summary: string;
   confidence: ConfidenceLevel;
   provider: string;
+  photoStoredInS3?: boolean;
+  photoKey?: string | null;
   analyzedAt: string;
 }
 
@@ -357,6 +359,7 @@ export interface AssistantChatResponse {
   } | null;
   unavailableDataNotices: string[];
   recommendations: SafetyRecommendation[];
+  agent_trace?: AgentTraceStep[];
   timestamp: string;
 }
 
@@ -371,9 +374,11 @@ export interface SystemHealthResponse {
   integrations: {
     weather: { provider: string; status: string; note: string };
     risk_engine: { provider: string; status: string; note: string };
-    notifications: { provider: string; note: string };
+    notifications: { provider: string; status?: string; note: string };
     gemini?: { provider: string; status: string; note: string };
     aws_bedrock?: { provider: string; status: string; note: string };
     aws_dynamodb?: { provider: string; status: string; note: string };
+    aws_s3?: { provider: string; status: string; note: string };
+    aws_sns?: { provider: string; status: string; note: string };
   };
 }

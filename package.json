@@ -10,11 +10,14 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "test": "tsx --test tests/core.test.ts",
     "test:py": "PYTHONPATH=backend backend/.venv/bin/python3 -m pytest -v backend/tests/test_backend.py"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1193.0",
     "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/client-sns": "^3.1194.0",
     "@aws-sdk/lib-dynamodb": "^3.1193.0",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",

@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  FogGuard AI — AWS Winter Hackathon infrastructure stack.
+  Provisions DynamoDB (reports, alerts, observations), private S3 bucket
+  (dashcam/road photo archival), SNS topic (high/critical fog alerts),
+  and least-privilege IAM permissions for Amazon Bedrock (Amazon Nova Lite).
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email address to subscribe to fog threshold SNS alerts.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+
+Resources:
+  FogGuardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'fogguard-ai-${EnvironmentName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: FogGuard-AI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  FogGuardPhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'fogguard-road-photos-${EnvironmentName}-${AWS::AccountId}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireRoadPhotos30Days
+            Status: Enabled
+            ExpirationInDays: 30
+      Tags:
+        - Key: Project
+          Value: FogGuard-AI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  FogGuardAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'fogguard-alerts-${EnvironmentName}'
+      DisplayName: FogGuard AI Alerts
+      Tags:
+        - Key: Project
+          Value: FogGuard-AI
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  FogGuardAlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      Protocol: email
+      TopicArn: !Ref FogGuardAlertsTopic
+      Endpoint: !Ref AlertEmail
+
+  FogGuardAppPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub 'FogGuardAIAppPolicy-${EnvironmentName}'
+      Description: Least-privilege access for FogGuard AI (Bedrock, DynamoDB, S3, SNS).
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: BedrockConverseAccess
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+          - Sid: DynamoDBTableAccess
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:Query
+            Resource: !GetAtt FogGuardTable.Arn
+          - Sid: S3PhotoArchival
+            Effect: Allow
+            Action:
+              - s3:PutObject
+              - s3:GetObject
+            Resource: !Sub '${FogGuardPhotosBucket.Arn}/road-photos/*'
+          - Sid: SnsAlertPublish
+            Effect: Allow
+            Action:
+              - sns:Publish
+            Resource: !Ref FogGuardAlertsTopic
+
+Outputs:
+  DynamoDBTableName:
+    Description: Set as AWS_DYNAMODB_TABLE
+    Value: !Ref FogGuardTable
+  S3PhotosBucketName:
+    Description: Set as AWS_S3_BUCKET
+    Value: !Ref FogGuardPhotosBucket
+  SnsAlertsTopicArn:
+    Description: Set as AWS_SNS_TOPIC_ARN
+    Value: !Ref FogGuardAlertsTopic
+  AppPolicyArn:
+    Description: Attach this managed policy to your FogGuard runtime role/user
+    Value: !Ref FogGuardAppPolicy
+  BedrockModelIdOutput:
+    Description: Set as AWS_BEDROCK_MODEL_ID
+    Value: !Ref BedrockModelId

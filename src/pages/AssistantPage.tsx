@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Send, Loader2, AlertTriangle, RotateCcw, Route } from 'lucide-react';
+import { AgentPipelinePanel } from '../components/AgentPipelinePanel';
+import { MarkdownMessage } from '../components/MarkdownMessage';
 import { VoiceBriefingButton } from '../components/VoiceBriefingButton';
 import { sendAssistantMessage } from '../services/api';
 import type { AssistantChatResponse, AssistantProviderChoice } from '../types/fogguard';
@@ -96,7 +98,7 @@ export function AssistantPage() {
               FogGuard Safety Assistant
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              English &amp; Hindi · AWS Bedrock (Amazon Nova) + live Open-Meteo &amp; Gemini fallback
+              English &amp; Hindi · Grounded in live Open-Meteo &amp; deterministic risk scoring
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -106,9 +108,8 @@ export function AssistantPage() {
               aria-label="Select AI engine"
               className="bg-[#07101D] border border-sky-200/18 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-300 cursor-pointer"
             >
-              <option value="auto">Auto (AWS Bedrock → Gemini → Rules)</option>
-              <option value="bedrock">AWS Bedrock (Amazon Nova)</option>
-              <option value="gemini">Google Gemini</option>
+              <option value="auto">Auto (Bedrock Agent → Fallback)</option>
+              <option value="bedrock">AWS Bedrock Agent (Nova)</option>
               <option value="deterministic">Deterministic Rules</option>
             </select>
             <input
@@ -175,13 +176,17 @@ export function AssistantPage() {
                 } space-y-2`}
               >
                 <div
-                  className={`max-w-[92%] rounded-xl px-4 py-3.5 text-sm leading-relaxed whitespace-pre-line ${
+                  className={`max-w-[92%] rounded-xl px-4 py-3.5 text-sm leading-relaxed ${
                     msg.role === 'user'
-                      ? 'bg-sky-300/14 border border-sky-300/32 text-white'
+                      ? 'bg-sky-300/14 border border-sky-300/32 text-white whitespace-pre-line'
                       : 'frost-inset text-slate-100 w-full'
                   }`}
                 >
-                  {msg.text}
+                  {msg.role === 'assistant' ? (
+                    <MarkdownMessage content={msg.text} />
+                  ) : (
+                    msg.text
+                  )}
 
                   {msg.meta && msg.meta.assessments.length > 0 && (
                     <div className="mt-4 pt-3.5 border-t border-sky-200/12 grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -259,6 +264,15 @@ export function AssistantPage() {
                           • {notice}
                         </p>
                       ))}
+                    </div>
+                  )}
+
+                  {msg.meta?.agent_trace && msg.meta.agent_trace.length > 0 && (
+                    <div className="mt-3">
+                      <AgentPipelinePanel
+                        trace={msg.meta.agent_trace}
+                        title="Agent Tool-Calling Trace"
+                      />
                     </div>
                   )}
 

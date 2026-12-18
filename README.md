@@ -67,14 +67,15 @@ Unified Express Gateway (server.ts, Port 3000)
         ├── Open-Meteo API ──► Deterministic Fog Risk Engine (0–100)
         ├── OSRM Routing   ──► 5-Point Arrival-Time Highway Forecast
         ├── AI Orchestrator (Auto Priority):
-        │       1. AWS Bedrock (amazon.nova-lite-v1:0 via Converse API)
-        │          • Hindi / English safety advisor
-        │          • Highway corridor briefings
-        │          • Multimodal road-photo fog analysis
+        │       1. AWS Bedrock Tool-Calling Agent (amazon.nova-lite-v1:0 via Converse API + toolConfig)
+        │          • Autonomous tools: get_city_fog_risk, analyze_highway_route, get_active_alerts
+        │          • Highway corridor briefings & multimodal road-photo fog vision
         │       2. Google Gemini (@google/genai) — seamless fallback
         │       3. Deterministic Safety Rules Engine — offline fallback
-        └── Persistence Layer:
-                • Amazon DynamoDB (@aws-sdk/lib-dynamodb) for reports, alerts & observations
+        └── AWS Persistence, Storage & Alerts (IaC: infrastructure/template.yaml):
+                • Amazon DynamoDB (@aws-sdk/lib-dynamodb) — reports (deduped), alerts & observations
+                • Amazon S3 (@aws-sdk/client-s3) — private road/dashcam photo archival (30-day lifecycle)
+                • Amazon SNS (@aws-sdk/client-sns) — HIGH/CRITICAL fog threshold alert publishing
                 • Local JSON store fallback when AWS credentials are not configured
 ```
 
@@ -111,6 +112,8 @@ Copy `.env.example` to `.env` (or configure secrets in your hosting environment)
 | `AWS_SECRET_ACCESS_KEY` | Server-side AWS secret key |
 | `AWS_BEDROCK_MODEL_ID` | Bedrock model ID (default: `amazon.nova-lite-v1:0`) |
 | `AWS_DYNAMODB_TABLE` | Optional DynamoDB table name for persistent storage |
+| `AWS_S3_BUCKET` | Optional private S3 bucket name for archiving uploaded road photos |
+| `AWS_SNS_TOPIC_ARN` | Optional SNS topic ARN for publishing HIGH/CRITICAL fog alerts |
 | `GEMINI_API_KEY` | Optional server-side fallback key for `@google/genai` |
 | `PORT` | Server port (default: `3000`) |
 
@@ -155,11 +158,12 @@ Open-Meteo weather and geocoding require **no API key**.
 ## Verification
 
 ```bash
+npm test       # Unit tests (Risk Engine, sanitization, bilingual fallback)
 npm run lint   # TypeScript typecheck
 npm run build  # Production Vite build
 ```
 
-Optional standalone Python FastAPI reference backend lives in `backend/` (`npm run test:py`).
+Deployable AWS infrastructure lives in `infrastructure/template.yaml` (AWS SAM / CloudFormation for DynamoDB, S3, SNS, and least-privilege Bedrock IAM policies). The primary production backend is `server/` (TypeScript + Express); `backend/` is kept only as an archived legacy Python FastAPI reference (`npm run test:py`).
 
 ---
 

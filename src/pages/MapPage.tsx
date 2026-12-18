@@ -565,7 +565,6 @@ export function MapPage() {
                       ? ` (${routeAnalysis.overall_risk_score}/100)`
                       : ''}
                   </strong>
-                  {' · '}Briefed by {routeAnalysis.briefing_provider}
                 </p>
               </div>
               <VoiceBriefingButton text={routeAnalysis.briefing} label="Listen Route Brief" />
