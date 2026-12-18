@@ -26,6 +26,7 @@ Every winter across India, dense highway fog turns routine morning commutes into
 
 ## Live Demo & Screenshots
 
+- **Live App:** [https://fogguard-ai.onrender.com](https://fogguard-ai.onrender.com) *(hosted on Render free tier — first load after inactivity may take ~30–50 seconds)*
 - **App Name:** FogGuard AI (Installable PWA · No login required)
 
 ### Home & Live Fog Snapshot

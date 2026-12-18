@@ -380,7 +380,7 @@ class OpenMeteoWeatherService {
     const hourlyTrend: HourlyWeatherPoint[] = [];
     for (let offset = 0; offset < 24; offset++) {
       const slotDate = new Date(nowUtc.getTime() + offset * 3600_000);
-      const slotIso = slotDate.toISOString().slice(0, 13) + ':00';
+      const slotIso = slotDate.toISOString().slice(0, 13) + ':00:00Z';
       const slotMs = slotDate.getTime();
       let best = anchorPoints[0]?.pt;
       let bestDiff = Number.POSITIVE_INFINITY;
@@ -411,7 +411,7 @@ class OpenMeteoWeatherService {
 
     return {
       location,
-      observed_at: nowUtc.toISOString().slice(0, 16),
+      observed_at: nowUtc.toISOString(),
       fetched_at: nowUtc.toISOString(),
       source: 'wttr.in',
       data_status: 'current',
